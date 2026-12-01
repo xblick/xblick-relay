@@ -15,6 +15,7 @@
 #include <xblick/image.hpp>
 #include <xblick/protocol.hpp>
 #include <xblick/ring.hpp>
+#include <xblick/ros.hpp>
 
 #ifdef XBLICK_RELAY_CUDA
 #include "nvjpeg_decoder.hpp"
@@ -71,7 +72,7 @@ namespace xblick::relay
         struct Source
         {
             std::string host;
-            std::string transport;  // "compressed" or "raw"
+            std::string transport;  // "compressed" (JPEG, PNG), "compressed_depth" (RVL) or "raw"
             std::string encoding;
             std::string frame_id;
             std::string source;
@@ -83,8 +84,7 @@ namespace xblick::relay
         struct Sample
         {
             std::vector<std::uint8_t> payload;
-            std::string attachment;
-            std::string encoding;
+            std::string attachment;  // our JSON object after ROS's 33 bytes (empty: none)
             std::int64_t receive_ns = 0;
         };
 
@@ -144,9 +144,10 @@ namespace xblick::relay
     struct RelayStream::Impl
     {
         zenoh::Session& session;
+        std::shared_ptr<ros::Ros> ros;  // the session's ROS node, which the subscription of the source is on
         RelayOptions o;
         Log log;
-        std::string host;  // this PC's host id
+        std::string host;  // this PC's id (the boot id), as the info records name it
         HostLock lock;
 
         std::atomic<bool> running{true};
@@ -162,7 +163,7 @@ namespace xblick::relay
         std::optional<Source> current;
         std::string published_encoding;  // the publisher's encoding (what the frames decode to)
         std::unique_ptr<CameraPublisher> publisher;
-        std::optional<zenoh::Subscriber<void>> subscriber;
+        std::unique_ptr<ros::Subscriber> subscriber;  // the source's bytes (a ROS reader of the topic)
         std::chrono::steady_clock::time_point last_wanted{};
         std::int64_t own_seq = 0;
         bool nvjpeg = false;
@@ -184,9 +185,9 @@ namespace xblick::relay
         std::string decoder_name = "none";  // under stats_mutex (status() reads it)
 
         Impl(zenoh::Session& s, RelayOptions options, Log l)
-            : session(s), o(std::move(options)), log(std::move(l)), lock(o.base)
+            : session(s), ros(ros::of(s)), o(std::move(options)), log(std::move(l)), lock(o.base)
         {
-            host = host_id();
+            host = ros->pc_id();
         }
 
         void set_state(const std::string& text)
@@ -296,7 +297,7 @@ namespace xblick::relay
                     sources.push_back(&r);
                 }
                 // our own record (this host holds the lock) and the relays of other hosts: no matter. Each relay
-                // serves the readers of its own host (the rings' keys name the host, Durchblick 0.3.59).
+                // serves the readers of its own host (the ring addresses name the PC: K/_buf_xblick_shm/<PC id>).
             }
             if (sources.empty())
             {
@@ -331,10 +332,15 @@ namespace xblick::relay
                 remark = std::to_string(sources.size()) + " publishers of this stream: relaying the one on host " +
                          s->host.substr(0, 8);
             }
+            // a stream offers compressed (JPEG, PNG) or compressed_depth (RVL), never both (info record version 5)
             Source out{s->host, "", s->encoding, s->frame_id, s->source};
             if (s->offers("compressed") and not o.prefer_raw)
             {
                 out.transport = "compressed";
+            }
+            else if (s->offers("compressed_depth") and not o.prefer_raw)
+            {
+                out.transport = "compressed_depth";
             }
             else if (s->offers("raw"))
             {
@@ -342,7 +348,7 @@ namespace xblick::relay
             }
             else
             {
-                return stand_back("the source offers neither compressed nor raw: nothing to relay");
+                return stand_back("the source offers neither compressed, compressed_depth nor raw: nothing to relay");
             }
             choice = out;
             return Verdict::Relay;
@@ -382,6 +388,15 @@ namespace xblick::relay
                 std::unique_lock guard(source_mutex);
                 source_cv.wait_for(guard, std::chrono::milliseconds(200));
                 return;
+            }
+            if (subscriber)
+            {
+                // the reader stopped (--strict-hash and a source of another type hash, or a sample of another hash
+                // that does not decode): said as an error at each step, nothing relayed, until the source changes
+                if (const std::exception_ptr error = subscriber->error())
+                {
+                    std::rethrow_exception(error);
+                }
             }
             const auto now = std::chrono::steady_clock::now();
             const bool wanted = publisher->subscribed();
@@ -486,23 +501,28 @@ namespace xblick::relay
                 arrived_seq.reset();  // no gap counted across an idle time
                 sample.reset();
             }
-            const std::string key = o.base + "/" +
-                                    std::string(current->transport == "compressed" ? p::kCompressed : p::kImageRaw);
-            subscriber.emplace(session.declare_subscriber(
-                zenoh::KeyExpr(key), [this](const zenoh::Sample& s) { on_sample(s); }, zenoh::closures::none));
+            // a ROS reader of the source's topic, as every reader of ours: it reads the bytes on K* and K*/_buf_cpu
+            // (the hash as a wildcard) and shows in ROS's graph as a subscription of the relay's node
+            const std::string_view form = current->transport == "compressed"         ? p::kCompressed
+                                          : current->transport == "compressed_depth" ? p::kCompressedDepth
+                                                                                     : p::kImageRaw;
+            const std::string topic = "/" + o.base + "/" + std::string(form);
+            const std::string_view type =
+                current->transport == "raw" ? p::kImageType.name : p::kCompressedImageType.name;
+            subscriber = std::make_unique<ros::Subscriber>(
+                session, *ros, ros->node(), topic, std::string(type),
+                [this](std::vector<std::uint8_t>&& payload, const ros::Received& received) {
+                    on_sample(std::move(payload), received);
+                });
             set_state("relaying: a reader on this host takes the relay's rings");
         }
 
         // Zenoh's thread: keep the newest sample; count the gaps in the source's seq as the samples arrive
-        void on_sample(const zenoh::Sample& s)
+        void on_sample(std::vector<std::uint8_t>&& payload, const ros::Received& received)
         {
             Sample in;
-            in.payload = s.get_payload().as_vector();
-            if (auto a = s.get_attachment())
-            {
-                in.attachment = a->get().as_string();
-            }
-            in.encoding = s.get_encoding().as_string();
+            in.payload = std::move(payload);
+            in.attachment = received.attachment.tail;
             in.receive_ns = now_ns();
             std::optional<std::int64_t> seq;
             try
@@ -539,13 +559,9 @@ namespace xblick::relay
 
         void relay(const Sample& in)
         {
-            const bool compressed = current->transport == "compressed";
-            const p::MessageType& type = compressed ? p::kCompressedImageType : p::kImageType;
-            if (in.encoding != type.encoding())
-            {
-                throw ProtocolError(o.base + ": the source sends '" + in.encoding + "', the relay reads '" +
-                                    type.encoding() + "'");
-            }
+            // compressed (JPEG, PNG) and compressed_depth (RVL) are both sensor_msgs/msg/CompressedImage; the type
+            // was checked by the reader (its key's type, the hash compared by ros::Subscriber)
+            const bool compressed = current->transport != "raw";
             const FrameMeta meta = parse_frame_attachment(in.attachment);
             const std::int64_t seq = meta.seq.value_or(++own_seq);
             if (meta.publish_ns)
@@ -695,12 +711,16 @@ namespace xblick::relay
         const double transits = static_cast<double>(now.transit_count - before.transit_count);
         DiagnosticStatus s;
         s.name = "relay_" + last_token(m.o.base);
-        s.hardware_id = m.host.substr(0, 8);
+        // hardware_id stays empty: DiagnosticsPublisher writes the camera there, by which readers of ROS's
+        // /diagnostics select a camera's statuses. The relay's PC goes into the value "host" (relays of one stream on
+        // several PCs send statuses of the same name and camera).
+        s.hardware_id.clear();
         s.level = now.errors > before.errors ? DiagnosticStatus::kError
                   : source                   ? DiagnosticStatus::kOk
                                              : DiagnosticStatus::kWarn;
         s.message = state + (now.errors > before.errors ? " (errors: " + error + ")" : "");
         auto value = [&s](const std::string& key, const std::string& v) { s.values.push_back(KeyValue{key, v}); };
+        value("host", m.host.substr(0, 8));
         value("rate_hz", fixed(seconds > 0 ? frames / seconds : 0.0));
         value("source_host", source ? source->host.substr(0, 8) : "");
         value("source_transport", source ? source->transport : "");

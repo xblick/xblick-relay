@@ -1,5 +1,6 @@
 """xblick-relay end to end on one machine: a Zenoh router, Durchblick's C++ test camera as the source offering only
 network forms (--transports raw,compressed, as a camera on another PC looks from here), the relay, and Python readers.
+Every program of a test is a ROS 2 node on a ROS domain of its own, chosen at random above 100 (Durchblick 0.6).
 
 Run with Durchblick's Python environment:
 
@@ -10,8 +11,8 @@ Run with Durchblick's Python environment:
 The CUDA cases need a GPU and a relay with nvJPEG (the wheel's program, or a CMake build with XBLICK_RELAY_CUDA); they
 skip for a relay without nvJPEG (its --help says which decoders it has)."""
 
-import json
 import os
+import random
 import socket
 import subprocess
 import threading
@@ -21,8 +22,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from xblick import _core, diagnostics, topics
-from xblick.camera import CameraPublisher, ImageSubscriber, query_info
+from xblick import _core, diagnostics, ros, topics
+from xblick.camera import CameraPublisher, ImageSubscriber, parse_attachment, query_info
 from xblick.codecs import decompress
 from xblick.msg import CompressedImage
 from xblick.session import open_session
@@ -68,11 +69,15 @@ def free_port() -> int:
 
 
 class Setup:
-    """zenohd on a free port; the source, the relay and the test's session are peers connected to it."""
+    """zenohd on a free port; the source, the relay and the test's session are peers connected to it, all on one ROS
+    domain chosen at random above 100 (ROS_DOMAIN_ID, which the programs started here inherit)."""
 
-    def __init__(self):
+    def __init__(self, monkeypatch):
+        self.domain = random.randint(101, 232)
+        monkeypatch.setenv("ROS_DOMAIN_ID", str(self.domain))
         self.port = free_port()
         self.procs = []
+        self.sessions = []
         self.relay_log = []
         self.router = self._start([ZENOHD, "--no-multicast-scouting", "-l", f"tcp/127.0.0.1:{self.port}"])
         time.sleep(1.0)
@@ -101,7 +106,15 @@ class Setup:
                          daemon=True).start()
         return proc
 
+    def open(self):
+        """Another session of this test, connected to the router (a further PC, with a PC id patched)."""
+        session = open_session(connect=[f"127.0.0.1:{self.port}"], listen=["127.0.0.1:0"])
+        self.sessions.append(session)
+        return session
+
     def close(self):
+        for session in reversed(self.sessions):
+            session.close()
         self.session.close()
         for proc in reversed(self.procs):
             proc.terminate()
@@ -112,8 +125,8 @@ class Setup:
 
 
 @pytest.fixture
-def setup():
-    s = Setup()
+def setup(monkeypatch):
+    s = Setup(monkeypatch)
     yield s
     s.close()
 
@@ -141,16 +154,17 @@ def frames(sub, n, timeout=20.0):
 
 
 def relay_status(setup, timeout=5.0):
-    """The newest relay_color status on t/relay/diagnostics, as {key: value} plus level and message."""
+    """The newest relay_color status of the camera t/relay on ROS's /diagnostics (its hardware_id), as {key: value}
+    plus level and message."""
     got = {}
 
     def on_sample(sample):
         _, array = diagnostics.read(sample)
         for status in array.status:
-            if status.name == "relay_color":
+            if status.name == "relay_color" and status.hardware_id == CAMERA:
                 got["status"] = status
 
-    sub = setup.session.declare_subscriber(f"{CAMERA}/{topics.DIAGNOSTICS}", on_sample)
+    sub = setup.session.declare_subscriber(diagnostics.pattern(setup.session), on_sample)
     try:
         status = wait_for(lambda: got.get("status"), timeout, "a relay status")
     finally:
@@ -174,10 +188,12 @@ class Compressed:
 
     def __init__(self, session):
         self.by_seq = {}
-        self.sub = session.declare_subscriber(f"{BASE}/{topics.COMPRESSED}", self._on)
+        # a plain Zenoh subscriber of the bytes: the address K/_buf_cpu of the topic (Durchblick 0.6)
+        key = ros.address_pattern(session, topics.compressed(BASE), CompressedImage.TYPE, ros.CPU_GROUP)
+        self.sub = session.declare_subscriber(key, self._on)
 
     def _on(self, sample):
-        seq = json.loads(sample.attachment.to_bytes())["seq"]
+        seq = parse_attachment(sample.attachment.to_bytes())["seq"]
         self.by_seq[seq] = CompressedImage.deserialize(sample.payload.to_bytes())
 
     def close(self):
@@ -193,14 +209,14 @@ def test_relay_jpeg_into_shm(setup):
     relay = next(r for r in records if r.get("relayed_from"))
     source = next(r for r in records if not r.get("relayed_from"))
     assert relay["transports"][0] == "shm" and "compressed" not in relay["transports"]
-    assert relay["relayed_from"] == source["host"] and relay["frame_id"] == "TestCamera"
+    assert relay["relayed_from"] == source["host"] and relay["frame_id"] == source["frame_id"]
     compressed = Compressed(setup.session)
     sub = ImageSubscriber(setup.session, BASE, "auto")
     try:
         got = frames(sub, 20)
         assert sub.transport_reason.startswith("shm")
         for frame in got[-5:]:
-            assert frame.source == "test" and frame.header.frame_id == "TestCamera" and frame.encoding == "rgb8"
+            assert frame.source == "test" and frame.header.frame_id == source["frame_id"] and frame.encoding == "rgb8"
             message = wait_for(lambda: compressed.by_seq.get(frame.seq), what=f"compressed frame {frame.seq}")
             assert message.header.stamp.to_ns() == frame.header.stamp.to_ns()
             assert_decoded_like(frame.image, decompress(message)[0], frame.seq)
@@ -249,7 +265,8 @@ def test_relay_png_on_the_cpu_is_exact(setup):
 
 
 def test_relay_rvl_depth_is_exact(setup):
-    """Depth as RVL (lossless, Durchblick 0.3.62) is decoded on the CPU: the frames are the source's pixels exactly."""
+    """Depth as RVL (lossless), on image_transport's compressedDepth topic since Durchblick 0.6, is decoded on the CPU:
+    the frames are the source's pixels exactly."""
     setup.source(codec="rvl", encoding="16UC1")
     setup.relay()
     sub = ImageSubscriber(setup.session, BASE, "shm")
@@ -258,7 +275,7 @@ def test_relay_rvl_depth_is_exact(setup):
         for frame in frames(sub, 10)[-3:]:  # cpp/tools/tools.hpp's 16-bit test pattern
             assert frame.encoding == "16UC1"
             np.testing.assert_array_equal(frame.image, ((7 * x + 13 * y + 5 * frame.seq) & 0xFFFF).astype(np.uint16))
-        assert relay_status(setup)["source_transport"] == "compressed"
+        assert relay_status(setup)["source_transport"] == "compressed_depth"
     finally:
         sub.close()
 
@@ -424,13 +441,14 @@ def test_a_reader_that_started_first_moves_to_the_relay_and_back(setup, stop):
         relay = setup.relay("--cpu")
         wait_for(lambda: sub.transport_reason.startswith("shm"), what=f"the relay's ring ({sub.transport_reason})")
         got += frames(sub, 30)
-        assert got[-1].key.split("/")[-2] == "shm"
+        assert ros.parse_key(got[-1].key).group == ros.SHM_GROUP
         getattr(relay, stop)()
         relay.wait(10)
         wait_for(lambda: sub.transport_reason.startswith("compressed"),
                  what=f"the source again ({sub.transport_reason})")
         got += frames(sub, 20)
-        assert got[-1].key.endswith("/compressed")
+        parts = ros.parse_key(got[-1].key)
+        assert parts.topic == topics.compressed(BASE) and parts.group == ros.CPU_GROUP
         seqs = [f.seq for f in got]
         assert seqs == sorted(seqs) and len(set(seqs)) == len(seqs), "a frame twice or out of order"
     finally:
@@ -448,7 +466,7 @@ def test_a_stream_is_relayed_while_a_reader_on_the_host_asks_for_it(setup):
     try:
         wait_for(lambda: sub.transport_reason.startswith("shm"), what=f"the relay's ring ({sub.transport_reason})")
         got = frames(sub, 20)
-        assert got[-1].key.split("/")[-2] == "shm" and got[-1].source == "test"
+        assert ros.parse_key(got[-1].key).group == ros.SHM_GROUP and got[-1].source == "test"
         records = query_info(setup.session, BASE)
         assert sorted(bool(r.get("relayed_from")) for r in records) == [False, True]
         seqs = [f.seq for f in got]
@@ -535,13 +553,20 @@ def test_a_reader_that_comes_back_within_the_idle_time_keeps_the_stream(setup):
     assert sum("a reader on this PC asks for it" in line for line in setup.relay_log) == 1
 
 
-def test_a_source_with_rings_on_another_host_is_relayed(setup, monkeypatch):
-    """A source that writes rings of its own on its host (any Durchblick camera node on another PC) is relayed: the
-    rings' keys name their host, so its rings and the relay's do not meet."""
-    with monkeypatch.context() as patched:  # as a publisher on another PC is seen from here
-        patched.setattr(_core, "host_id", lambda: "0c9a1f6e-5b0d-4a52-9d3e-7f1b2c3d4e5f")
-        source = CameraPublisher(setup.session, BASE, encoding="rgb8", frame_id="FarCamera", source="far", codec="png")
-    assert "shm" in source.info_record()["transports"]
+OTHER_PC = "0c9a1f6e-5b0d-4a52-9d3e-7f1b2c3d4e5f"
+
+
+def test_a_camera_on_another_pc_reaches_a_ring_reader_here_through_the_relay(setup, monkeypatch):
+    """Two PCs on one machine: a camera on "PC 1" (a session of its own whose PC id is another), the relay and a ring
+    reader on "PC 2" (this PC). The camera writes rings of its own on its PC, as every camera node does. The ring
+    addresses name the PC (K/_buf_xblick_shm/<PC id>, Durchblick 0.6): the reader gets the relay's frames from the
+    relay's ring on its PC, and the camera sees no ring reader of its PC, so it writes no ring for PC 2."""
+    pc1 = setup.open()
+    monkeypatch.setattr(ros.of(pc1), "pc_id", OTHER_PC)  # the session's PC id (ros.Ros.pc_id): "PC 1"
+    with monkeypatch.context() as patched:  # its info record names PC 1 as well
+        patched.setattr(_core, "host_id", lambda: OTHER_PC)
+        source = CameraPublisher(pc1, BASE, encoding="rgb8", frame_id="FarCamera", source="far", codec="png")
+    assert "shm" in source.info_record()["transports"] and source.info_record()["host"] == OTHER_PC
     stop = threading.Event()
 
     def publish():
@@ -553,12 +578,21 @@ def test_a_source_with_rings_on_another_host_is_relayed(setup, monkeypatch):
     thread = threading.Thread(target=publish, daemon=True)
     thread.start()
     setup.relay("--cpu", stream=False)
-    sub = ImageSubscriber(setup.session, BASE, "auto")
+    here = ros.of(setup.session).pc_id
+    assert here != OTHER_PC
+    sub = ImageSubscriber(setup.session, BASE, "auto")  # the ring reader on PC 2
     try:
         wait_for(lambda: sub.transport_reason.startswith("shm"), what=f"the relay's ring ({sub.transport_reason})")
-        for frame in frames(sub, 10)[-3:]:
+        got = frames(sub, 10)
+        for frame in got[-3:]:
             assert frame.source == "far" and frame.header.frame_id == "FarCamera"
             np.testing.assert_array_equal(frame.image, pattern(frame.seq))  # PNG: exact
+            parts = ros.parse_key(frame.key)
+            assert parts.group == ros.SHM_GROUP and parts.pc_id == here, frame.key  # the ring of PC 2
+        relays = [r for r in query_info(setup.session, BASE) if r.get("relayed_from")]
+        assert len(relays) == 1 and relays[0]["relayed_from"] == OTHER_PC and relays[0]["host"] == here, relays
+        # the camera on PC 1 saw no ring reader of its PC: no ring written, no note sent to PC 2's reader
+        assert source._host_ring is None and sub.other_pc_notes == 0
     finally:
         sub.close()
         stop.set()

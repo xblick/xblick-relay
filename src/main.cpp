@@ -5,20 +5,22 @@
 //                    [--idle-ms 2000] [--prefer-raw] [--node NAME] [--param NAME:=VALUE ...] [--params-file FILE ...]
 //
 // One relay per PC. It relays every stream that a reader on this PC asks for: a subscriber with the transport auto
-// holds the liveliness token <stream>/want/<host>/<id> while the stream has no source with a ring on its host
-// (Durchblick 0.3.60, protocol.hpp). A stream is relayed from its first such reader until --idle-ms after its last.
-// --stream names streams to relay from the start and for as long as the relay runs, also for readers without the
-// token (a transport of their own choice, an older Durchblick).
+// holds the liveliness token xblick/<domain>/<stream>/want/<PC id>/<id> while the stream has no source with a ring on
+// its PC (protocol.hpp; <domain> the ROS domain). A stream is relayed from its first such reader until --idle-ms after
+// its last. --stream names streams to relay from the start and for as long as the relay runs, also for readers
+// without the token (a transport of their own choice).
 //
-// Every option is also a read-only parameter of the node xblick/relay_<host> (xblick/options.hpp; --node
-// another name): the terminal interface shows how the relay runs, and --param or --params-file set them at the start.
+// The relay is a ROS 2 node on rmw_zenoh, as every program of Durchblick 0.6, on the domain of --ros-domain (else
+// ROS_DOMAIN_ID, else 0): it sees the streams and readers of that domain only. Every option is also a read-only
+// parameter of the node /xblick/relay_<host> (xblick/options.hpp; --node another name): the terminal interface shows
+// how the relay runs, and --param or --params-file set them at the start.
 //
 // Without --connect/--listen: the PC's Zenoh router (127.0.0.1:7447), as every Durchblick node. Without --cpu or
 // --cuda-device, a build with nvJPEG decodes on GPU 0 into the CUDA ring. If it cannot (no driver, no such GPU, the
 // wheel without NVIDIA's packages), the relay stops with one line before it opens a session. The CPU (shm ring only)
 // only with --cpu, or in a build without nvJPEG.
-// Its status, once a second per stream, on <camera>/diagnostics (status relay_<stream>; <camera> = the stream's name
-// without its last part).
+// Its status, once a second per stream, on ROS's /diagnostics: the status relay_<stream>, its hardware_id the camera
+// (the stream's name without its last part), the relay's PC in its value host.
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -39,6 +41,7 @@
 #include <xblick/cuda_ring.hpp>
 #include <xblick/options.hpp>
 #include <xblick/parameters.hpp>
+#include <xblick/ros.hpp>
 
 #include "relay.hpp"
 #ifdef XBLICK_RELAY_CUDA
@@ -111,25 +114,31 @@ namespace
         return name;
     }
 
-    // The streams that readers on this PC ask for: their want tokens (<stream>/want/<host>/<id>), by stream.
+    // The streams that readers on this PC ask for: their want tokens (xblick/<domain>/<stream>/want/<PC id>/<id>), by
+    // stream.
     struct Wanted
     {
+        std::string prefix;  // xblick/<domain>/: the own keys of the relay's domain (ros::own_key)
         std::mutex mutex;
         std::map<std::string, std::set<std::string>> tokens;
 
         void on_token(const zenoh::Sample& sample)
         {
             const std::string key(sample.get_keyexpr().as_string_view());
+            if (not key.starts_with(prefix))
+            {
+                return;  // not of the subscription's pattern (which starts with the prefix)
+            }
             std::size_t end = key.size();
-            for (int chunk = 0; chunk < 3 and end != std::string::npos; ++chunk)  // want/<host>/<id>
+            for (int chunk = 0; chunk < 3 and end != std::string::npos; ++chunk)  // want/<PC id>/<id>
             {
                 end = key.rfind('/', end - 1);
             }
-            if (end == std::string::npos or end == 0)
+            if (end == std::string::npos or end <= prefix.size())
             {
                 return;
             }
-            const std::string base = key.substr(0, end);
+            const std::string base = key.substr(prefix.size(), end - prefix.size());
             std::lock_guard lock(mutex);
             if (sample.get_kind() == Z_SAMPLE_KIND_DELETE)
             {
@@ -254,9 +263,11 @@ int main(int argc, char** argv)
         }
         // the streams that readers on this PC ask for, from now on and those asking already
         Wanted wanted;
+        wanted.prefix = ros::own_key(session, "");
         zenoh::Session::LivelinessSubscriberOptions token_options;
         token_options.history = true;
-        const std::string want_key = "**/" + std::string(protocol::kWant) + "/" + host_id() + "/*";
+        const std::string want_key =
+            ros::own_key(session, "**/" + std::string(protocol::kWant) + "/" + ros::of(session)->pc_id() + "/*");
         auto tokens = session.liveliness_declare_subscriber(
             zenoh::KeyExpr(want_key), [&wanted](const zenoh::Sample& sample) { wanted.on_token(sample); },
             zenoh::closures::none, std::move(token_options));

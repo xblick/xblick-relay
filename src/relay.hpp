@@ -1,10 +1,12 @@
-// One stream relayed: a remote publisher's image stream (compressed, else raw) taken once over Zenoh, decoded once
-// (nvJPEG straight into the CUDA ring, or on the CPU) and republished under the same name, offering only this host's
-// rings (shm, and cuda with a GPU), with the source's header, seq and source (Durchblick >= 0.3.49: PublisherOptions
-// transports/relayed_from, CameraPublisher::publish(image, Origin)).
+// One stream relayed: a remote publisher's image stream (image_raw/compressed or image_raw/compressedDepth, else
+// image_raw) taken once over Zenoh as a ROS reader of its topic, decoded once (nvJPEG straight into the CUDA ring, or on
+// the CPU) and republished under the same name, offering only this host's rings (shm, and cuda with a GPU), with the
+// source's header, seq and source (PublisherOptions transports/relayed_from, CameraPublisher::publish(image, Origin)).
 //
 // On demand: the source is subscribed only while a reader on this host takes the relay's rings, and dropped again
-// some seconds after the last one left (no network traffic for a stream nobody here reads).
+// some seconds after the last one left (no network traffic for a stream nobody here reads). The relay's ring notes go
+// to the addresses of this PC (K/_buf_xblick_shm/<PC id>, K/_buf_xblick_cuda/<PC id>), so only readers on this PC
+// count as its readers (Durchblick 0.6).
 //
 // A source with rings on another host is relayed as any other; a source with a ring on this host is not (its readers
 // here take that ring). Relays on several hosts relay one stream side by side, each for the readers of its host.
@@ -57,7 +59,8 @@ namespace xblick::relay
 
         const std::string& base() const;
         RelayStats stats() const;
-        // A status for <camera>/diagnostics (name relay_<stream>): rate and times since the last call.
+        // A status for ROS's /diagnostics (name relay_<stream>, hardware_id left to the camera, the relay's PC in the
+        // value host): rate and times since the last call.
         DiagnosticStatus status();
 
     private:

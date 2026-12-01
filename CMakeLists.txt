@@ -6,7 +6,7 @@
 # The Python wheel xblick-relay (pyproject.toml, scikit-build-core; pip install xblick-relay) builds the same program
 # with nvJPEG from NVIDIA's pip packages and installs it with libzenohc.so into the package xblick_relay (below).
 cmake_minimum_required(VERSION 3.22)
-project(xblick_relay VERSION 0.4.1 LANGUAGES CXX)
+project(xblick_relay VERSION 0.5.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -18,13 +18,12 @@ set(CMAKE_INSTALL_RPATH_USE_LINK_PATH ON)
 
 option(XBLICK_RELAY_CUDA "decode JPEG with nvJPEG straight into the CUDA ring (CUDA toolkit)" OFF)
 
-# Durchblick 0.5: every name in code, on the wire and on disk is xblick (CMake package xblick). Its version file
-# accepts the same minor version only, so an older core is refused. The relay needs: PublisherOptions
-# transports/relayed_from, publish(image, Origin), stream_infos (0.3.49); info queries that see every publisher of a
-# stream (0.3.50); ring keys with the host (0.3.59); the readers' want tokens (0.3.60); RVL depth (0.3.62); publishers
-# that undeclare their info queryable first, without which the relay could die when it dropped a stream (0.3.68,
-# docs/design.md)
-find_package(xblick 0.5 REQUIRED)
+# Durchblick 0.6: every program is a ROS 2 node, and the format of ROS 2 Lyrical on rmw_zenoh is the only wire
+# format (CMake package xblick). Its version file accepts the same minor version only, so a core of 0.5, whose
+# programs the relay cannot read, is refused. The relay needs of 0.6: ros::Subscriber, ring addresses that name the
+# PC (K/_buf_xblick_shm/<PC id>), own keys and want tokens below xblick/<domain>/, RVL depth on compressedDepth
+# (docs/design.md)
+find_package(xblick 0.6 REQUIRED)
 
 add_executable(xblick-relay src/main.cpp src/relay.cpp)
 target_link_libraries(xblick-relay PRIVATE xblick::xblick)
