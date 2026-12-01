@@ -12,7 +12,7 @@ Transport-wide traps (Zenoh sessions and routers, CUDA rings, hanging tests) are
 ```bash
 # configure and build; without the two CUDA options: CPU decoding, host ring only
 cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH=<xblick install> \
-  -DXBLICK_RELAY_CUDA=ON -DCUDAToolkit_ROOT=<CUDA 12 toolkit with nvJPEG>
+  -DXBLICK_RELAY_CUDA=ON -DCUDAToolkit_ROOT=<CUDA toolkit 12 or newer with nvJPEG>
 cmake --build build && cmake --install build --prefix build/install
 # the wheel xblick-relay (pyproject.toml, scikit-build-core; nvJPEG module against NVIDIA's pip packages, which the
 # build environment gets from build-system.requires); env CMAKE_PREFIX_PATH separates with ":"
@@ -34,12 +34,17 @@ tools/check_references.sh
 - Tests are skipped unless `XBLICK_CPP_BUILD`, `XBLICK_RELAY` and `ZENOHD` are set. `-s` prints the delay.
 - CUDA test cases need a GPU and a relay with nvJPEG (the wheel's program, or `XBLICK_RELAY_CUDA=ON`).
 - Durations are not recorded. Put a timeout on test invocations.
-- Requires Durchblick 0.5 (`find_package(xblick 0.5 REQUIRED)`; the readers too).
+- Requires Durchblick 0.6 (`find_package(xblick 0.6 REQUIRED)`; the source and the readers too: programs of 0.5 and
+  0.6 do not exchange data). Every program is a ROS 2 node on `rmw_zenoh`; each test runs on a ROS domain of its own,
+  chosen at random above 100 (`ROS_DOMAIN_ID`, inherited by the programs it starts).
 
 ## Rules
 
 - Republish under the stream's own name. Offer only this host's rings (`shm`, and `cuda` with a GPU). Never offer
-  `raw`, `compressed` or `camera_info`.
+  `raw`, `compressed`, `compressed_depth` or `camera_info`.
+- Read the source with `ros::Subscriber` (a ROS reader of the topic), never a plain Zenoh subscriber: 0.6 puts the
+  bytes on `K/_buf_cpu`, our attachment after ROS's 33 bytes (`Received::attachment.tail`).
+- Own keys and tokens below `xblick/<domain>/` (`ros::own_key`).
 - Pass the source's header (capture stamp, `frame_id`) and attachments `seq` and `source` on unchanged
   (`CameraPublisher::publish(image, Origin)`).
 - Set `relayed_from` in the info record (`PublisherOptions::relayed_from`, `transports`).
@@ -65,7 +70,8 @@ tools/check_references.sh
 
 | Symptom | Cause and fix |
 | --- | --- |
-| A reader keeps `compressed` although the relay is up | The reader has a fixed transport, or a Durchblick older than 0.3.60, so it does not ask. Name the stream with `--stream`, or let the reader use `auto`. Check the relay's log for "a reader on this PC asks for it". |
+| A reader keeps `compressed` although the relay is up | The reader has a fixed transport, so it does not ask. Name the stream with `--stream`, or let the reader use `auto`. Check the relay's log for "a reader on this PC asks for it". |
+| The relay finds no source and sees no reader's request | The relay runs on another ROS domain than the source and the readers (`--ros-domain`, `ROS_DOMAIN_ID`), or one of them is a program of Durchblick 0.5. |
 | The relay relays nothing and logs that it stands back | The source has a ring on this PC (its readers take it), or another relay on this PC holds the stream's lock file. |
 | The relay sees only the source or only another relay, at random | Durchblick older than 0.3.50: Zenoh's default query consolidation kept one reply per key, so one of the info replies of source and relay was dropped. |
 | `--cuda-device: this build has no nvJPEG (XBLICK_RELAY_CUDA off)` | Rebuild with `-DXBLICK_RELAY_CUDA=ON -DCUDAToolkit_ROOT=...`, or install the wheel. |
@@ -73,7 +79,7 @@ tools/check_references.sh
 | `error: nvJPEG on GPU 0: cannot load nvJPEG (libnvjpeg.so.12: cannot open shared object file ...)` | The wheel without NVIDIA's packages in its `site-packages`: installed with `--no-deps`, the packages uninstalled, or they sit in another `site-packages` (a `--user` install beside system packages, a venv with `--system-site-packages`). Install `nvidia-nvjpeg-cu12` and `nvidia-cuda-runtime-cu12` into the environment of `xblick-relay`. |
 | Wheel build: `crt/host_defines.h: No such file or directory` | `cuda_runtime_api.h` of NVIDIA's runtime package needs the headers of `nvidia-cuda-nvcc-cu12` (build-system.requires); include `cuda_runtime_api.h`, not `cuda_runtime.h`. |
 | `--cpu and --cuda-device exclude each other` | Pass one of them. |
-| Relaying a local source in tests | Works for a source without a ring on this host: `xblick-cpp-camera --transports raw,compressed`, or a Python publisher made while `_core.host_id` is patched to another host. |
+| Relaying a local source in tests | Works for a source without a ring on this host: `xblick-cpp-camera --transports raw,compressed`, or a Python publisher on a session of its own whose `ros.of(session).pc_id` is another PC id, made while `_core.host_id` is patched to it (its info record). |
 | `age_ms_mean` or `transit_ms_mean` look wrong | They compare the clocks of two PCs. Check the clock synchronisation. |
 | `overwritten` grows | The relay is too slow for the source's rate. |
 | `lost` grows | Gaps in the source's `seq`: the network lost frames or the source dropped them. |
@@ -88,7 +94,7 @@ tools/check_references.sh
 | Path | Content |
 | --- | --- |
 | `CMakeLists.txt` | one target `xblick-relay`, option `XBLICK_RELAY_CUDA` (default OFF) |
-| `src/main.cpp` | argument parsing, Zenoh session, one `RelayStream` per stream, status on `<camera>/diagnostics` |
+| `src/main.cpp` | argument parsing, Zenoh session, want tokens, one `RelayStream` per stream, status on `/diagnostics` |
 | `src/relay.hpp`, `src/relay.cpp` | `RelayOptions`, `RelayStats`, `RelayStream`: discovery, host lock, subscription on demand, decode, publish |
 | `src/nvjpeg_decoder.hpp`, `src/nvjpeg_decoder.cpp` | nvJPEG decode into device memory (CUDA builds only; the wheel's module) |
 | `src/nvjpeg_loader.cpp` | the wheel's program: opens the module `libxblick-relay-nvjpeg.so` |
@@ -109,7 +115,8 @@ tools/check_references.sh
 | Device | GPU 0 (nvJPEG into the CUDA ring); `--cpu`: CPU (host ring only); a build without nvJPEG: CPU |
 | Session | the PC's Zenoh router, 127.0.0.1:7447, unless `--connect` or `--listen` |
 | Discovery | info query every 5 s (`RelayOptions::rediscover`), every 1 s while no source, query timeout 1 s |
-| Status | `<camera>/diagnostics`, name `relay_<stream>`, once per second; `<camera>` is the stream without its last part |
-| Keys | `<base>/info`, `<base>/image_raw/shm/<host>`, `<base>/image_raw/cuda/<host>/<gpu>` |
+| Status | `/diagnostics`, name `relay_<stream>`, `hardware_id` the camera (the stream without its last part), value `host` the relay's PC, once per second |
+| Keys | `xblick/<domain>/<base>/info`, want tokens `xblick/<domain>/<base>/want/<PC id>/<id>`; the source on `/<base>/image_raw/compressed`, `.../compressedDepth` or `/<base>/image_raw`; ring notes on `K/_buf_xblick_shm/<PC id>`, `K/_buf_xblick_cuda/<PC id>` of `/<base>/image_raw` |
+| ROS node | `/xblick/relay_<host>` (`--node`, `--ros-node`), domain of `--ros-domain`, else `ROS_DOMAIN_ID`, else 0 |
 | Example | `xblick-relay --stream robot/ecam24/left robot/ecam24/right` |
 | Environment (tests) | `XBLICK_CPP_BUILD`, `XBLICK_RELAY`, `ZENOHD`, `CUDA_VISIBLE_DEVICES` |

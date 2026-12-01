@@ -5,16 +5,20 @@ republishes the frames and which rules keep two publishers of one stream from co
 
 ## Terms
 
-The *source* is the original publisher of a stream on another PC. Every publisher answers queries on `<stream>/info`
-with an *info record*, which lists the transports that it offers. A relay's record has the field `relayed_from` set
-to the source's host. A source's record has `relayed_from` null.
+The *source* is the original publisher of a stream on another PC. Every publisher answers queries on the own key
+`xblick/<domain>/<stream>/info` with an *info record*, which lists the transports that it offers. `<domain>` is the
+ROS domain. A relay's record has the field `relayed_from` set to the source's PC id. A source's record has
+`relayed_from` null.
+
+The relay is a ROS 2 node on `rmw_zenoh`, as every program of Durchblick 0.6. It sees the streams, readers and
+tokens of its own ROS domain only.
 
 ## Which streams the relay relays
 
 A subscriber with the transport `auto` holds a Zenoh [liveliness
-token](https://docs.rs/zenoh/1.10.1/zenoh/liveliness/index.html) `<stream>/want/<host>/<id>` while the stream has no
-source with a ring on the subscriber's host. `<host>` is the id of the subscriber's host. Durchblick 0.3.60 added this
-token.
+token](https://docs.rs/zenoh/1.10.1/zenoh/liveliness/index.html) `xblick/<domain>/<stream>/want/<PC id>/<id>` while
+the stream has no source with a ring on the subscriber's PC. `<PC id>` is the id of the subscriber's PC, the boot id of
+its Linux kernel.
 
 The relay watches the tokens of its own host. It starts to relay a stream when the first token for it appears, and
 it stops `--idle-ms` after the last token disappeared. A token also disappears when its reader crashes. A relay that
@@ -24,11 +28,18 @@ The relay also relays the streams named with `--stream`, from its start until it
 
 ## Finding the source
 
-The relay queries `<stream>/info` every 5 s. While it has no source, it queries every 1 s. The source is the record
+The relay queries `xblick/<domain>/<stream>/info` every 5 s. While it has no source, it queries every 1 s. The source is the record
 with `relayed_from` null.
 
-The relay takes the source's `compressed` form. If the source offers none, the relay takes `raw`. With
-`--prefer-raw` it takes `raw` whenever the source offers it.
+The relay takes the source's `compressed` form (JPEG or PNG on `/<stream>/image_raw/compressed`) or its
+`compressed_depth` form (RVL depth on `/<stream>/image_raw/compressedDepth`, the topic of image_transport's plugin). A
+stream offers one of the two. If the source offers neither, the relay takes `raw`. With `--prefer-raw` it takes `raw`
+whenever the source offers it.
+
+The relay reads the source as a ROS reader of the topic (`ros::Subscriber`): it subscribes to the topic's key and its
+address `_buf_cpu`, with the type hash as a wildcard, and appears in ROS's graph as a subscription of its node. A
+source of another type hash gets one warning line, and its samples are decoded. With `--strict-hash` the reader stops
+at such a source, and the relay reports an error in its status at every step until the source changes.
 
 The relay keeps a source for as long as the source exists. If several sources exist, the relay takes the one on the
 lowest host id and logs this once. It drops a source only after three rounds of queries without it, or when it must
@@ -40,8 +51,8 @@ machine.
 ## Republishing
 
 The relay publishes under the stream's own name and offers only the rings of its PC. These are `shm`, and `cuda` if
-the relay has a GPU. It never offers `raw`, `compressed` or `camera_info`, because readers receive those once from
-the source.
+the relay has a GPU. It never offers `raw`, `compressed`, `compressedDepth` or `camera_info`, because readers receive
+those once from the source.
 
 Every relayed frame has the source's header with the capture stamp and the `frame_id`. It also has the source's
 attachments `seq` and `source`. Pairing by stamp and pose lookups therefore work on relayed frames exactly as on
@@ -83,10 +94,15 @@ For a stream that it relays, the relay subscribes to the source only while a rea
 rings. It drops the subscription `--idle-ms` after the last reader left. This matters for the streams named with
 `--stream`, which the relay offers without a request.
 
+The relay's ring notes go to the addresses of its own PC, `K/_buf_xblick_shm/<PC id>` and `K/_buf_xblick_cuda/<PC id>`
+below the key `K` of `/<stream>/image_raw`. Only ring readers on the relay's PC subscribe to these addresses, so the
+matching status of the relay's publisher counts the readers of its PC alone.
+
 ## Several publishers of one stream
 
-The key of a ring contains the id of its host (`<base>/image_raw/shm/<host>`, Durchblick 0.3.59). The rings of a
-source, of a relay and of relays on other PCs therefore never meet, and three rules are enough.
+The address of a ring note contains the id of its PC (`K/_buf_xblick_shm/<PC id>`). The rings of a source, of a
+relay and of relays on other PCs therefore never meet, and three rules are enough. A source on another PC sees no ring
+reader of its own PC on behalf of the relay's PC, so it writes no ring for it.
 
 1. A relay never relays a record that has `relayed_from` set.
 2. A relay does not relay a source that has a ring on the relay's own PC. The readers on that PC take that ring.
@@ -96,11 +112,11 @@ source, of a relay and of relays on other PCs therefore never meet, and three ru
 A source with rings on its own PC is relayed on every other PC. Relays on several PCs relay the same stream side by
 side, each for the readers of its PC.
 
-`xblick list` shows the source of a relayed stream with the note "relayed on <host>".
+`xblick list` shows the source of a relayed stream with the note "relayed on <PC id>".
 
 ## Status and limits
 
-Version 0.4.0 (2026-11-13).
+Version 0.5.0.
 
 Version notes:
 
@@ -139,9 +155,23 @@ Version notes:
   | Started by | `blick relay` (Durchblick 0.4.2) | `xblick relay` (Durchblick 0.5) |
   | Test environment | `DURCHBLICK_CPP_BUILD`, `DURCHBLICK_RELAY` | `XBLICK_CPP_BUILD`, `XBLICK_RELAY` |
 
+- 0.4.1 decodes with nvJPEG in the wheel, from NVIDIA's pip packages.
+- 0.5.0 builds against Durchblick 0.6, whose only wire format is that of ROS 2 Lyrical on `rmw_zenoh`. It works only
+  with programs of Durchblick 0.6. The relay's behaviour is unchanged, apart from the RVL form and the status.
+
+  | What | 0.4.1 | 0.5.0 |
+  | --- | --- | --- |
+  | Core package | `find_package(xblick 0.5)` | `find_package(xblick 0.6)` |
+  | Reading the source | a plain Zenoh subscriber on `<stream>/image_raw[/compressed]` | a ROS reader of `/<stream>/image_raw[/compressed]` (`ros::Subscriber`) |
+  | RVL depth | `compressed`, on `<stream>/image_raw/compressed` | `compressed_depth`, on `/<stream>/image_raw/compressedDepth` |
+  | Want tokens | `<stream>/want/<host>/<id>` | `xblick/<domain>/<stream>/want/<PC id>/<id>` |
+  | Info record | `<stream>/info` | `xblick/<domain>/<stream>/info` |
+  | Ring notes | `<stream>/image_raw/shm/<host>`, `.../cuda/<host>/<gpu>` | `K/_buf_xblick_shm/<PC id>`, `K/_buf_xblick_cuda/<PC id>` |
+  | Status | `<camera>/diagnostics`, `hardware_id` the relay's host | `/diagnostics`, `hardware_id` the camera, value `host` the relay's PC |
+  | Parameters node | `xblick/relay_<host>`, our parameter queryables | the ROS node `/xblick/relay_<host>`, its six parameter services |
+
 Open work:
 
-- nvJPEG in the wheel `xblick-relay`. The wheel decodes on the CPU only.
 - Rectification per stream on the GPU (`<name>_rect`) for a source that is too slow for it. A Jetson Nano rectifies
   at 1.7 frames per second.
 - Point clouds (`PointCloud2` over `raw`).

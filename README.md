@@ -10,7 +10,8 @@ shared memory and GPU memory. Decoding and publishing take 3.3 ms per frame.
 ## The problem it solves
 
 A ring is the memory in which a publisher keeps its newest frames for the readers on its own PC. A reader on
-another PC cannot open that memory. It receives the stream over the network as `compressed` or `raw`.
+another PC cannot open that memory. It receives the stream over the network as `compressed`, `compressed_depth`
+(RVL depth) or `raw`.
 
 With n readers of one remote stream on a PC, the stream crosses the network n times and the PC decodes every frame
 n times. No reader receives the frame in GPU memory.
@@ -42,20 +43,23 @@ The relay is not specific to one camera. It relays any remote image stream.
 
 ## What it publishes
 
-| Topic | Message type | Content |
+| Topic or key | Message type | Content |
 | --- | --- | --- |
-| `<stream>` on the transports `shm` and `cuda` | image stream | The frames of the source, decoded, with the source's header and the attachments `seq` and `source`. |
-| `<stream>/info` | info record | The relay's record with `relayed_from: <source host>`. |
-| `<camera>/diagnostics` | `diagnostic_msgs/DiagnosticArray` | Status `relay_<stream>` once per second: state, rate, delays and counters. |
+| `/<stream>/image_raw` on the transports `shm` and `cuda` | ring notes (`xblick_msgs/msg/ShmImage`, `CudaImage`) | The frames of the source, decoded, with the source's header and the attachments `seq` and `source`. The notes go to the ring addresses of the relay's PC only. |
+| `xblick/<domain>/<stream>/info` | info record | The relay's record with `relayed_from: <source PC id>`. |
+| `/diagnostics` | `diagnostic_msgs/DiagnosticArray` | Status `relay_<stream>` once per second: state, rate, delays and counters. Its `hardware_id` is the camera, its value `host` the relay's PC. |
 
-`<camera>` is the stream's name without its last part. The relay never offers `raw`, `compressed` or `camera_info`.
-Readers receive those from the source.
+`<camera>` is the stream's name without its last part, `<domain>` the ROS domain. The relay never offers `raw`,
+`compressed`, `compressedDepth` or `camera_info`. Readers receive those from the source.
 
 ## Requirements
 
-- Durchblick 0.5. The readers need 0.5 too. The CMake build also needs Durchblick's C++ library.
+- Durchblick 0.6. The source and the readers need 0.6 too: programs of 0.5 and 0.6 do not exchange data. The CMake
+  build also needs Durchblick's C++ library of 0.6.
+- The relay, the source and the readers on one ROS domain (`--ros-domain`, else `ROS_DOMAIN_ID`, else 0). The relay
+  sees the streams and the readers of its domain only.
 - For GPU decoding: an NVIDIA GPU and an NVIDIA driver 525 or newer. The wheel brings nvJPEG and the CUDA 12 runtime
-  as NVIDIA's pip packages. The CMake build needs a CUDA 12 toolkit with nvJPEG.
+  as NVIDIA's pip packages. The CMake build needs a CUDA toolkit 12 or newer with nvJPEG.
 - For CPU decoding: no GPU. Start the relay with `--cpu`.
 - For the CMake build: CMake 3.22 or newer, Ninja and a C++20 compiler. Installing the wheel needs none of them.
 - A [Zenoh router](https://zenoh.io/docs/getting-started/installation/#installing-the-zenoh-router) on the PC (`xblick router` or `zenohd`), as for every Durchblick node.
@@ -126,12 +130,13 @@ decode on the CPU unless `--cpu` says so. A build without nvJPEG decodes on the 
 | `--cuda-device N` | 0 | Decode with nvJPEG on GPU N and fill a CUDA ring and a host ring. |
 | `--cpu` | off | Decode on the CPU and fill the host ring only. Needs no GPU. |
 | `--connect ENDPOINT ...`, `--listen ENDPOINT ...`, `--zenoh-mode peer\|client` (also `--mode`) | the PC's router at 127.0.0.1:7447 | The Zenoh session. |
+| `--ros-domain ID` | `ROS_DOMAIN_ID`, else 0 | The ROS domain of the relay's node. |
 | `--slots N` | 32 | The number of ring slots. 32 slots hold about one second at 30 Hz. |
 | `--idle-ms MS` | 2000 | The relay keeps a stream this long after its last reader left. |
-| `--prefer-raw` | off | Take the source's `raw` form even where the source offers `compressed`. |
+| `--prefer-raw` | off | Take the source's `raw` form even where the source offers `compressed` or `compressed_depth`. |
 
 A reader with the transport `auto` asks for a stream by itself. `--stream` is for readers that cannot ask: a reader
-with a fixed transport such as `shm`, or a reader with a Durchblick older than 0.3.60.
+with a fixed transport such as `shm`.
 
 You can start the relay before or after the readers. A reader with the transport `auto` moves to the relay's ring
 when the relay starts, and back to the source's network transport when the relay stops.
@@ -139,7 +144,8 @@ when the relay starts, and back to the source's network transport when the relay
 A reader needs no option. `ImageSubscriber(session, "robot/ecam24/left")` takes the relay's ring like the ring of
 any local publisher. Its `transport_reason` then reads `shm (...)` or `cuda (publisher on this GPU)`.
 
-`--help` lists every option. Every option is also a read-only parameter of the node `xblick/relay_<host>`
+`--help` lists every option, also the other ROS options of Durchblick's programs. The relay is the ROS 2 node
+`/xblick/relay_<host>`. Every option is also a read-only parameter of that node
 (`--node` another name), which Durchblick's terminal interface (`xblick`, tab Parameters) shows. `--param NAME:=VALUE`
 or `--params-file FILE` set them at the start.
 
@@ -173,7 +179,7 @@ the open work.
 | Page | Content |
 | --- | --- |
 | [docs/design.md](https://github.com/xblick/xblick-relay/blob/main/docs/design.md) | How the relay finds its source, republishes and avoids conflicts |
-| [docs/performance.md](https://github.com/xblick/xblick-relay/blob/main/docs/performance.md) | The measured delay and the status values on `<camera>/diagnostics` |
+| [docs/performance.md](https://github.com/xblick/xblick-relay/blob/main/docs/performance.md) | The measured delay and the status values on `/diagnostics` |
 | [docs/testing.md](https://github.com/xblick/xblick-relay/blob/main/docs/testing.md) | How to run the tests and what they check |
 
 Durchblick's concept pages explain the terms used here:

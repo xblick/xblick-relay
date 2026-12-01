@@ -33,11 +33,13 @@ the previous one and counts it as `overwritten`. The delay does not accumulate.
 
 ## Status values
 
-The relay publishes one status per stream once per second on `<camera>/diagnostics`. Its name is `relay_<stream>`.
+The relay publishes one status per stream once per second on ROS's `/diagnostics`. Its name is `relay_<stream>`,
+its `hardware_id` the camera, the stream's name without its last part.
 Its message states what the relay does: relaying, idle, looking for the source, or why it relays nothing.
 
 | Value | Meaning |
 | --- | --- |
+| `host` | The relay's PC: the first 8 characters of its PC id. Relays of one stream on several PCs send statuses of the same name and camera. |
 | `rate_hz` | Relayed frames per second |
 | `decode_publish_ms_mean` | Time to decode a frame and write it into the rings |
 | `age_ms_mean` | Capture stamp to the ring, on this PC's clock. It includes the delay of the source and of the network. |

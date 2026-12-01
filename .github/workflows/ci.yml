@@ -12,8 +12,9 @@ env:
   ZENOH_VERSION: "1.10.1"
   # zenoh-c 1.10.1 names this Rust in its rust-toolchain.toml (tools/build_wheel.sh checks it)
   RUST_VERSION: "1.97.1"
-  # The core this relay is built and tested against: Durchblick 0.5.0 (tag v0.5.0)
-  XBLICK_REF: "v0.5.0"
+  # The core this relay is built and tested against: Durchblick 0.6.0 (tag v0.6.0). The relay needs 0.6
+  # (find_package(xblick 0.6) accepts 0.6.x only): a later 0.6.x tag may take its place, a 0.5 or 0.7 one not.
+  XBLICK_REF: "v0.6.0"
 
 jobs:
   references:
