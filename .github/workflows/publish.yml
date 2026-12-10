@@ -16,7 +16,9 @@ env:
   RUST_VERSION: "1.97.1"
   # The core this relay is built and tested against: Durchblick 0.6.0 (tag v0.6.0). The relay needs 0.6
   # (find_package(xblick 0.6) accepts 0.6.x only): a later 0.6.x tag may take its place, a 0.5 or 0.7 one not.
-  XBLICK_REF: "v0.6.0"
+  # 0.5.0 was built against the version commit of 0.6.0 (bcd251995cc0608d3fd5990ef8c80af79000a2d9, before the tag existed: the core's
+  # extra xblick[relay] needs this release on PyPI first); the C++ library is the same as in v0.6.0.
+  XBLICK_REF: "bcd251995cc0608d3fd5990ef8c80af79000a2d9"
 
 jobs:
   build:
