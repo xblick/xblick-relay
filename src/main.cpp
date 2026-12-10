@@ -42,6 +42,7 @@
 #include <xblick/options.hpp>
 #include <xblick/parameters.hpp>
 #include <xblick/ros.hpp>
+#include <xblick/version.hpp>
 
 #include "relay.hpp"
 #ifdef XBLICK_RELAY_CUDA
@@ -188,6 +189,13 @@ namespace
 int main(int argc, char** argv)
 {
     using namespace xblick;
+    // --version: this relay's version and the Durchblick version it was built against, whose minor version is the
+    // protocol line it speaks. `xblick relay` reads it before it starts the relay (no session is opened for it).
+    if (argc == 2 and std::string(argv[1]) == "--version")
+    {
+        std::cout << "xblick-relay " << XBLICK_RELAY_VERSION << " xblick " << XBLICK_VERSION << "\n";
+        return 0;
+    }
     Options options = options_of();
     options.parse(argc, argv);
     if (options.flag("cpu") and options.has_value("cuda-device"))

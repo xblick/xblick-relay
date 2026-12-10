@@ -35,6 +35,16 @@ pytestmark = pytest.mark.skipif(not (BUILD and RELAY and ZENOHD),
                                 reason="XBLICK_CPP_BUILD, XBLICK_RELAY and ZENOHD are needed")
 
 
+def test_version_names_the_core_it_was_built_against():
+    """--version: the relay's version and the Durchblick version of its build, whose minor version `xblick relay`
+    compares with its own before it starts the relay."""
+    import xblick
+
+    out = subprocess.run([RELAY, "--version"], capture_output=True, text=True, timeout=10, check=True).stdout.split()
+    assert out[0] == "xblick-relay" and out[2] == "xblick", out
+    assert out[3].split(".")[:2] == xblick.__version__.split(".")[:2], (out, xblick.__version__)
+
+
 def relay_has_nvjpeg(relay: str) -> bool:
     """Whether the relay program was built with nvJPEG, from the line its --help prints (src/main.cpp, kDecoders).
     A program without that line is an error, not a guess."""

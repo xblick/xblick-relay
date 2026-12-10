@@ -31,6 +31,8 @@ requires-python = ">=3.10"
 # libnvjpeg.so.12 and libcudart.so.12 of the nvJPEG module (about 9 MB to download); CUDA 12 needs an NVIDIA driver
 # 525 or newer
 dependencies = [
+    # the Durchblick line this relay speaks (its C++ library at build time): 0.5 and 0.6 do not exchange data
+    "xblick>=0.6,<0.7",
     "nvidia-nvjpeg-cu12>=12.3.5,<13",
     "nvidia-cuda-runtime-cu12>=12.0,<13",
 ]

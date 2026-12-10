@@ -69,12 +69,14 @@ The relay is not specific to one camera. It relays any remote image stream.
 ```bash
 pip install xblick-relay          # or: uv tool install xblick-relay
 xblick-relay --help
+xblick-relay --version            # xblick-relay 0.5.0 xblick 0.6.0: the Durchblick line it speaks
 ```
 
 The wheel decodes with nvJPEG on the GPU. It needs the NVIDIA driver on the PC and nothing else: no CUDA toolkit and
 no `LD_LIBRARY_PATH`. It depends on NVIDIA's packages `nvidia-nvjpeg-cu12` and `nvidia-cuda-runtime-cu12`, which pip
-and uv install with it into the same environment (about 9 MB to download, 19 MB installed). The wheel does not contain
-NVIDIA's libraries. Its program opens them from that environment when it starts on a GPU.
+and uv install with it into the same environment (about 9 MB to download, 19 MB installed), and on
+`xblick>=0.6,<0.7`, the Durchblick line it speaks. The wheel does not contain NVIDIA's libraries. Its program opens
+them from that environment when it starts on a GPU.
 
 On a PC without an NVIDIA GPU, install the wheel in the same way and start the relay with `--cpu`. NVIDIA's packages
 are installed there too, and the relay does not load them.

@@ -7,6 +7,9 @@ Lyrical on `rmw_zenoh`.
 
 ### Changed
 
+- The wheel depends on `xblick>=0.6,<0.7`, and `xblick-relay --version` prints the relay's version and the Durchblick
+  version it was built against (`xblick-relay 0.5.0 xblick 0.6.0`). Durchblick's `xblick relay` reads it and refuses a
+  relay of another Durchblick line at its start.
 - Requires Durchblick 0.6 (`find_package(xblick 0.6)`). The source, the readers and the relay must all be programs of
   0.6: programs of 0.5 and 0.6 do not exchange data.
 - The relay reads the source as a ROS reader of its topic, `/<stream>/image_raw/compressed` or `/<stream>/image_raw`,

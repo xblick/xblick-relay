@@ -26,6 +26,7 @@ option(XBLICK_RELAY_CUDA "decode JPEG with nvJPEG straight into the CUDA ring (C
 find_package(xblick 0.6 REQUIRED)
 
 add_executable(xblick-relay src/main.cpp src/relay.cpp)
+target_compile_definitions(xblick-relay PRIVATE XBLICK_RELAY_VERSION="${PROJECT_VERSION}")
 target_link_libraries(xblick-relay PRIVATE xblick::xblick)
 target_compile_options(xblick-relay PRIVATE -Wall -Wextra)
 
